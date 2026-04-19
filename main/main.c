@@ -1,47 +1,75 @@
-#include "esp_heap_caps.h"
+#include "driver/gpio.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "memory_allocator.h"
 #include <stdio.h>
 
-#define TAG "MEM_TEST"
+static const char *TAG = "ALLOC_APP";
+
+#define BLINK_GPIO 2
+
+allocator_t my_allocator;
+
+/**
+ * @brief Task to demonstrate and test the custom memory allocator.
+ */
+void allocator_task(void *pvParameters) {
+  ESP_LOGI(TAG, "Allocator task started.");
+
+  while (1) {
+    ESP_LOGI(TAG, "Attempting to allocate a block...");
+    void *ptr = allocator_alloc(&my_allocator);
+
+    if (ptr) {
+      ESP_LOGI(TAG, "Successfully allocated block at %p", ptr);
+
+      uint8_t *data = (uint8_t *)ptr;
+      for (int i = 0; i < 10; i++) {
+        data[i] = i;
+      }
+      ESP_LOGI(TAG, "Wrote test data to block.");
+
+      vTaskDelay(pdMS_TO_TICKS(1000));
+
+      ESP_LOGI(TAG, "Freeing block at %p", ptr);
+      allocator_free(&my_allocator, ptr);
+    } else {
+      ESP_LOGW(TAG, "Failed to allocate block! (Heap might be full)");
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(2000));
+  }
+}
+
+/**
+ * @brief Heartbeat blink task
+ * Provides visual feedback that the ESP32 is running.
+ */
+static void blink_task(void *params) {
+  gpio_reset_pin(BLINK_GPIO);
+  gpio_set_direction(BLINK_GPIO, GPIO_MODE_OUTPUT);
+
+  while (1) {
+    gpio_set_level(BLINK_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(BLINK_GPIO, 0);
+    vTaskDelay(pdMS_TO_TICKS(rand() % 5000));
+  }
+}
 
 void app_main(void) {
-  ESP_LOGI(TAG, "Starting memory test...");
+  ESP_LOGI(TAG, "Initializing system...");
 
-  // 1. Check total heap
-  uint32_t total_heap = heap_caps_get_total_size(MALLOC_CAP_8BIT);
-  ESP_LOGI(TAG, "Total heap: %u bytes", total_heap);
+  // 1. Initialize our custom allocator
+  allocator_init(&my_allocator);
+  ESP_LOGI(TAG, "Custom allocator initialized.");
 
-  // 2. Allocate a large chunk
-  size_t alloc_size = 100 * 1024; // 100KB
-  void *ptr = heap_caps_malloc(alloc_size, MALLOC_CAP_8BIT);
+  // 2. Create the allocator demo task
+  xTaskCreate(allocator_task, "alloc_task", 4096, NULL, 5, NULL);
 
-  if (ptr) {
-    ESP_LOGI(TAG, "Successfully allocated %u bytes at %p", alloc_size, ptr);
+  // Heartbeat LED
+  xTaskCreate(blink_task, "blink_task", 2048, NULL, 5, NULL);
 
-    // 3. Write to it to ensure it's real memory
-    uint8_t *byte_ptr = (uint8_t *)ptr;
-    for (size_t i = 0; i < 1024; i++) {
-      byte_ptr[i] = (uint8_t)(i % 256);
-    }
-    ESP_LOGI(TAG, "Wrote to memory.");
-
-    // 4. Free it
-    heap_caps_free(ptr);
-    ESP_LOGI(TAG, "Freed memory.");
-  } else {
-    ESP_LOGE(TAG, "Failed to allocate %u bytes!", alloc_size);
-  }
-
-  // 5. Try to allocate something else
-  void *ptr2 = heap_caps_malloc(50 * 1024, MALLOC_CAP_8BIT);
-  if (ptr2) {
-    ESP_LOGI(TAG, "Successfully allocated 50KB after previous test.");
-    heap_caps_free(ptr2);
-  } else {
-    ESP_LOGE(TAG, "Failed to allocate 50KB after previous test.");
-  }
-
-  ESP_LOGI(TAG, "Memory test finished.");
+  ESP_LOGI(TAG, "Tasks created. Scheduler running.");
 }
